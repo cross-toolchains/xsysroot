@@ -253,8 +253,50 @@ pub fn wrapper_path(bin_dir: &Path, name: &str) -> PathBuf {
     }
 }
 
+/// Splits space-separated wrapper arguments (preserving double-quoted tokens)
+/// into `(compile_args, link_only_args)` so linker-only flags such as
+/// `-fuse-ld=lld` and `-Wl,...` are omitted on compile-only invocations (`-c`/`-S`/`-E`).
+fn split_compile_and_link_args(args: &str) -> (String, String) {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    for ch in args.chars() {
+        match ch {
+            '"' => {
+                in_quotes = !in_quotes;
+                cur.push(ch);
+            }
+            c if c.is_whitespace() && !in_quotes => {
+                if !cur.is_empty() {
+                    tokens.push(std::mem::take(&mut cur));
+                }
+            }
+            other => cur.push(other),
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+
+    let mut compile = Vec::new();
+    let mut link = Vec::new();
+    for tok in tokens {
+        let bare = tok.trim_matches('"');
+        if bare.starts_with("-fuse-ld=") || bare.starts_with("-Wl,") {
+            link.push(tok);
+        } else {
+            compile.push(tok);
+        }
+    }
+    (compile.join(" "), link.join(" "))
+}
+
 /// Writes a platform-native compiler wrapper script (`<name>.cmd` on Windows,
 /// executable POSIX `#!/bin/sh` on Unix).
+///
+/// Linker-only flags (`-fuse-ld=...`, `-Wl,...`) are only forwarded when the
+/// invocation is actually linking (not `-c`, `-S`, `-E`, `-M`, `-MM`,
+/// `-fsyntax-only`, or `--version`), preserving strict `-Werror` builds.
 pub fn write_clang_wrapper(
     bin_dir: &Path,
     name: &str,
@@ -262,10 +304,48 @@ pub fn write_clang_wrapper(
     args: &str,
 ) -> Result<PathBuf, String> {
     let path = wrapper_path(bin_dir, name);
-    let contents = if cfg!(windows) {
-        format!("@echo off\r\n\"{compiler}\" {args} %*\r\n")
+    let (compile_args, link_args) = split_compile_and_link_args(args);
+    let contents = if link_args.is_empty() {
+        if cfg!(windows) {
+            format!("@echo off\r\n\"{compiler}\" {compile_args} %*\r\n")
+        } else {
+            format!("#!/bin/sh\nexec \"{compiler}\" {compile_args} \"$@\"\n")
+        }
+    } else if cfg!(windows) {
+        format!(
+            "@echo off\r\n\
+             setlocal\r\n\
+             set \"_XSYSROOT_LINK=1\"\r\n\
+             for %%A in (%*) do (\r\n\
+               if \"%%~A\"==\"-c\" set \"_XSYSROOT_LINK=0\"\r\n\
+               if \"%%~A\"==\"-S\" set \"_XSYSROOT_LINK=0\"\r\n\
+               if \"%%~A\"==\"-E\" set \"_XSYSROOT_LINK=0\"\r\n\
+               if \"%%~A\"==\"-M\" set \"_XSYSROOT_LINK=0\"\r\n\
+               if \"%%~A\"==\"-MM\" set \"_XSYSROOT_LINK=0\"\r\n\
+               if \"%%~A\"==\"-fsyntax-only\" set \"_XSYSROOT_LINK=0\"\r\n\
+               if \"%%~A\"==\"--version\" set \"_XSYSROOT_LINK=0\"\r\n\
+             )\r\n\
+             if \"%_XSYSROOT_LINK%\"==\"1\" (\r\n\
+               \"{compiler}\" {compile_args} {link_args} %*\r\n\
+             ) else (\r\n\
+               \"{compiler}\" {compile_args} %*\r\n\
+             )\r\n"
+        )
     } else {
-        format!("#!/bin/sh\nexec \"{compiler}\" {args} \"$@\"\n")
+        format!(
+            "#!/bin/sh\n\
+             _xsysroot_link=1\n\
+             for _arg in \"$@\"; do\n\
+               case \"$_arg\" in\n\
+                 -c|-S|-E|-M|-MM|-fsyntax-only|--version) _xsysroot_link=0 ;;\n\
+               esac\n\
+             done\n\
+             if [ \"$_xsysroot_link\" = 1 ]; then\n\
+               exec \"{compiler}\" {compile_args} {link_args} \"$@\"\n\
+             else\n\
+               exec \"{compiler}\" {compile_args} \"$@\"\n\
+             fi\n"
+        )
     };
     write_executable_script(&path, &contents)?;
     Ok(path)
