@@ -488,24 +488,59 @@ fn generate_msvc_wrappers(
         &cc_args,
     )?;
 
-    let cl_args = format!(
-        "--target={clang_target} -fuse-ld=lld-link -Wno-unused-command-line-argument \
-         /imsvc \"{}\" /imsvc \"{}\" /imsvc \"{}\" /imsvc \"{}\" \
-         -Xlinker /libpath:\"{}\" -Xlinker /libpath:\"{}\" -Xlinker /libpath:\"{}\"",
+    let cl_compile_args = format!(
+        "--target={clang_target} -imsvc \"{}\" -imsvc \"{}\" -imsvc \"{}\" -imsvc \"{}\"",
         crt_inc.display(),
         ucrt_inc.display(),
         um_inc.display(),
         shared_inc.display(),
+    );
+    let cl_lib_env = format!(
+        "{};{};{}",
         crt_lib.display(),
         ucrt_lib.display(),
         um_lib.display(),
     );
-    write_clang_wrapper(
-        bin_dir,
-        &format!("{triple}-clang-cl"),
-        &clang_cl_str,
-        &cl_args,
-    )?;
+    let cl_path = wrapper_path(bin_dir, &format!("{triple}-clang-cl"));
+    let cl_contents = if cfg!(windows) {
+        format!(
+            "@echo off\r\n\
+             setlocal\r\n\
+             if defined LIB (set \"LIB={cl_lib_env};%LIB%\") else (set \"LIB={cl_lib_env}\")\r\n\
+             set \"_XWIN_LINK=1\"\r\n\
+             for %%A in (%*) do (\r\n\
+               if \"%%~A\"==\"-c\" set \"_XWIN_LINK=0\"\r\n\
+               if \"%%~A\"==\"/c\" set \"_XWIN_LINK=0\"\r\n\
+               if \"%%~A\"==\"-E\" set \"_XWIN_LINK=0\"\r\n\
+               if \"%%~A\"==\"/E\" set \"_XWIN_LINK=0\"\r\n\
+               if \"%%~A\"==\"-P\" set \"_XWIN_LINK=0\"\r\n\
+               if \"%%~A\"==\"/P\" set \"_XWIN_LINK=0\"\r\n\
+               if \"%%~A\"==\"--version\" set \"_XWIN_LINK=0\"\r\n\
+             )\r\n\
+             if \"%_XWIN_LINK%\"==\"1\" (\r\n\
+               \"{clang_cl_str}\" {cl_compile_args} -fuse-ld=lld-link %*\r\n\
+             ) else (\r\n\
+               \"{clang_cl_str}\" {cl_compile_args} %*\r\n\
+             )\r\n"
+        )
+    } else {
+        format!(
+            "#!/bin/sh\n\
+             export LIB=\"{cl_lib_env}${{LIB:+;$LIB}}\"\n\
+             _xwin_link=1\n\
+             for _arg in \"$@\"; do\n\
+               case \"$_arg\" in\n\
+                 -c|/c|-E|/E|-P|/P|--version) _xwin_link=0 ;;\n\
+               esac\n\
+             done\n\
+             if [ \"$_xwin_link\" = 1 ]; then\n\
+               exec \"{clang_cl_str}\" {cl_compile_args} -fuse-ld=lld-link \"$@\"\n\
+             else\n\
+               exec \"{clang_cl_str}\" {cl_compile_args} \"$@\"\n\
+             fi\n"
+        )
+    };
+    write_executable_script(&cl_path, &cl_contents)?;
 
     let link_args = format!(
         "/libpath:\"{}\" /libpath:\"{}\" /libpath:\"{}\"",
