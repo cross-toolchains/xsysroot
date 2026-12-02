@@ -97,6 +97,8 @@ pub fn run_splat(opts: &SplatOptions) -> Result<(), String> {
 
     if opts.target.libc == Libc::Gnu {
         fixup_glibc_linker_scripts(&dest_sysroot, opts.target.multiarch_dir())?;
+    } else {
+        setup_alpine_musl_runtime(&dest_sysroot)?;
     }
 
     pb.finish_with_message(format_status("📦", "splatted"));
@@ -113,6 +115,91 @@ pub fn run_splat(opts: &SplatOptions) -> Result<(), String> {
         }
     } else if opts.verbose {
         eprintln!("[xlinux] ready: sysroot at {}", dest_sysroot.display());
+    }
+
+    Ok(())
+}
+
+fn find_file_recursive(dir: &Path, pred: &dyn Fn(&str) -> bool) -> Option<PathBuf> {
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Some(found) = find_file_recursive(&path, pred) {
+                return Some(found);
+            }
+        } else if let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && pred(name)
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Wires Alpine `compiler-rt` CRT objects & builtins + `libgcc_s.so` linker script
+/// into `<sysroot>/usr/lib/` so any Clang version links musl binaries cleanly without
+/// requiring a full GCC package or `-resource-dir` override.
+fn setup_alpine_musl_runtime(sysroot: &Path) -> Result<(), String> {
+    let usr_lib = sysroot.join("usr").join("lib");
+    if !usr_lib.is_dir() {
+        return Ok(());
+    }
+
+    if let Some(crtbegin) = find_file_recursive(&usr_lib, &|n| {
+        n.starts_with("clang_rt.crtbegin") && n.ends_with(".o")
+    }) {
+        for name in ["crtbegin.o", "crtbeginS.o", "crtbeginT.o"] {
+            let dest = usr_lib.join(name);
+            if !dest.exists() {
+                fs::copy(&crtbegin, &dest).map_err(|e| {
+                    format!(
+                        "failed copying {} -> {}: {e}",
+                        crtbegin.display(),
+                        dest.display()
+                    )
+                })?;
+            }
+        }
+    }
+
+    if let Some(crtend) = find_file_recursive(&usr_lib, &|n| {
+        n.starts_with("clang_rt.crtend") && n.ends_with(".o")
+    }) {
+        for name in ["crtend.o", "crtendS.o"] {
+            let dest = usr_lib.join(name);
+            if !dest.exists() {
+                fs::copy(&crtend, &dest).map_err(|e| {
+                    format!(
+                        "failed copying {} -> {}: {e}",
+                        crtend.display(),
+                        dest.display()
+                    )
+                })?;
+            }
+        }
+    }
+
+    if let Some(builtins) = find_file_recursive(&usr_lib, &|n| {
+        n.starts_with("libclang_rt.builtins") && n.ends_with(".a")
+    }) {
+        let dest = usr_lib.join("libgcc.a");
+        if !dest.exists() {
+            fs::copy(&builtins, &dest).map_err(|e| {
+                format!(
+                    "failed copying {} -> {}: {e}",
+                    builtins.display(),
+                    dest.display()
+                )
+            })?;
+        }
+    }
+
+    let libgcc_s_1 = usr_lib.join("libgcc_s.so.1");
+    let libgcc_s = usr_lib.join("libgcc_s.so");
+    if libgcc_s_1.is_file() && !libgcc_s.exists() {
+        fs::write(&libgcc_s, "INPUT(libgcc_s.so.1)\n")
+            .map_err(|e| format!("failed writing {}: {e}", libgcc_s.display()))?;
     }
 
     Ok(())

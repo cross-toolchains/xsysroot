@@ -105,6 +105,7 @@ pub fn resolve_alpine_packages(target: &LinuxTarget) -> Result<Vec<RemotePkg>, S
         "musl-dev",
         "linux-headers",
         "libgcc",
+        "compiler-rt",
         "libstdc++",
         "libstdc++-dev",
     ];
