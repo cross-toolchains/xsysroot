@@ -23,6 +23,9 @@ pub struct DownloadOptions {
 #[derive(Debug, Clone)]
 pub struct SplatOptions {
     pub product_id: Option<String>,
+    /// Optional local `MacOSX.sdk` directory, `Xcode.app`, `Contents/Developer`, or
+    /// `CommandLineTools` path. When set, remote download and Apple license prompts are skipped.
+    pub from: Option<PathBuf>,
     pub output_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub clang_bin: Option<PathBuf>,
@@ -60,7 +63,78 @@ pub fn run_download(opts: &DownloadOptions) -> Result<(), String> {
     Ok(())
 }
 
+fn is_macos_sdk_dir(dir: &Path) -> bool {
+    dir.is_dir()
+        && (dir.join("SDKSettings.plist").is_file()
+            || dir.join("SDKSettings.json").is_file()
+            || (dir.extension().is_some_and(|e| e == "sdk") && dir.join("usr/include").is_dir()))
+}
+
+fn find_macos_sdk_in_dir(sdks_root: &Path) -> Option<PathBuf> {
+    let entries = fs::read_dir(sdks_root).ok()?;
+    let mut best: Option<PathBuf> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if !name_str.starts_with("MacOSX") || !name_str.ends_with(".sdk") {
+            continue;
+        }
+        if is_macos_sdk_dir(&path) {
+            // Prefer the unversioned `MacOSX.sdk` or a real versioned directory.
+            if name_str == "MacOSX.sdk" {
+                return Some(path);
+            }
+            best = Some(path);
+        }
+    }
+    best
+}
+
+/// Resolves a local `MacOSX.sdk` directory from a direct `.sdk` path, `Xcode.app`,
+/// `Contents/Developer`, or `CommandLineTools` directory.
+pub fn resolve_local_macos_sdk(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_dir() {
+        return Err(format!(
+            "local macOS SDK path does not exist or is not a directory: {}",
+            path.display()
+        ));
+    }
+    if is_macos_sdk_dir(path) {
+        return Ok(path.to_path_buf());
+    }
+    for rel in [
+        "Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs",
+        "Platforms/MacOSX.platform/Developer/SDKs",
+        "SDKs",
+    ] {
+        if let Some(found) = find_macos_sdk_in_dir(&path.join(rel)) {
+            return Ok(found);
+        }
+    }
+    Err(format!(
+        "could not locate `MacOSX.sdk` under `{}` \
+         (expected a `.sdk` directory, `Xcode.app`, `Contents/Developer`, or `CommandLineTools`)",
+        path.display()
+    ))
+}
+
 pub fn run_splat(opts: &SplatOptions) -> Result<(), String> {
+    if let Some(from_path) = &opts.from {
+        let sdk_dir = resolve_local_macos_sdk(from_path)?;
+        let clang = resolve_clang(opts.clang_bin.as_deref())?;
+        let bin_dir = opts.output_dir.join("bin");
+        generate_wrappers(&bin_dir, &sdk_dir, &clang)?;
+        if opts.verbose {
+            eprintln!(
+                "[xmac] ready (local SDK): sdk at {}, wrappers at {}",
+                sdk_dir.display(),
+                bin_dir.display()
+            );
+        }
+        return Ok(());
+    }
+
     ensure_license_accepted(opts.accept_license)?;
     let (pkg, pkg_path, already_cached) =
         resolve_and_cache_pkg(opts.product_id.as_deref(), &opts.cache_dir)?;
@@ -227,7 +301,7 @@ fn resolve_clang(explicit: Option<&Path>) -> Result<PathBuf, String> {
     Err("clang not found in PATH or Homebrew LLVM (pass --clang <PATH>)".to_string())
 }
 
-fn generate_wrappers(bin_dir: &Path, sdk_dir: &Path, clang: &Path) -> Result<(), String> {
+pub fn generate_wrappers(bin_dir: &Path, sdk_dir: &Path, clang: &Path) -> Result<(), String> {
     fs::create_dir_all(bin_dir)
         .map_err(|e| format!("failed to create {}: {e}", bin_dir.display()))?;
 

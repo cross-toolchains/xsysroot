@@ -435,8 +435,9 @@ fn get_crt(
                 } else {
                     ""
                 };
-                let crt_lib_id =
-                    format!("Microsoft.VC.{crt_version}.CRT.{arch_id}.{variant_id}{spectre_suffix}");
+                let crt_lib_id = format!(
+                    "Microsoft.VC.{crt_version}.CRT.{arch_id}.{variant_id}{spectre_suffix}"
+                );
 
                 match pkgs.get(&format!("{crt_lib_id}.base")) {
                     Some(crt_libs) => {

@@ -38,6 +38,41 @@ enum Commands {
         #[arg(short, long)]
         verbose: bool,
     },
+    /// Resolve (or splat if not cached) the sysroot and compiler wrappers for any target triple.
+    Resolve {
+        /// Target triple or shorthand (e.g. `aarch64-unknown-linux-gnu.2.31`, `aarch64-linux-android28`, `msvc`).
+        target: String,
+        /// Explicit LLVM `clang` binary path (auto-discovered if omitted).
+        #[arg(long)]
+        clang: Option<PathBuf>,
+        /// Optional cache root override.
+        #[arg(long)]
+        cache_dir: Option<PathBuf>,
+        /// Optional output directory override.
+        #[arg(long)]
+        output: Option<PathBuf>,
+        /// Custom macOS/iOS SDK, `Xcode.app`, or `Xcode.xip` path.
+        #[arg(long)]
+        apple_sdk: Option<PathBuf>,
+        /// Custom local Windows MSVC sysroot path.
+        #[arg(long)]
+        msvc_sdk: Option<PathBuf>,
+        /// Custom local Android NDK directory or `.zip` path.
+        #[arg(long)]
+        android_ndk: Option<PathBuf>,
+        /// Custom local OpenHarmony SDK archive path.
+        #[arg(long)]
+        ohos_sdk: Option<PathBuf>,
+        /// Generic custom sysroot directory override.
+        #[arg(long)]
+        sysroot: Option<PathBuf>,
+        /// Accept upstream vendor license agreement (Android / Apple / Microsoft).
+        #[arg(long)]
+        accept_license: bool,
+        /// Verbose output.
+        #[arg(short, long)]
+        verbose: bool,
+    },
     /// Show available platforms and their backing crates.
     List,
 }
@@ -84,6 +119,57 @@ fn main() -> ExitCode {
             );
             ExitCode::SUCCESS
         }
+        Commands::Resolve {
+            target,
+            clang,
+            cache_dir,
+            output,
+            apple_sdk,
+            msvc_sdk,
+            android_ndk,
+            ohos_sdk,
+            sysroot,
+            accept_license,
+            verbose,
+        } => {
+            let opts = xsysroot::ResolveOptions {
+                clang_bin: clang,
+                cache_dir,
+                output_dir: output,
+                apple_sdk,
+                msvc_sdk,
+                android_ndk,
+                ohos_sdk,
+                sysroot,
+                accept_ms_license: accept_license,
+                accept_apple_license: accept_license,
+                accept_android_license: accept_license,
+                verbose,
+            };
+            match xsysroot::resolve_sysroot(&target, &opts) {
+                Ok(resolved) => {
+                    println!("target:  {}", resolved.target);
+                    println!("sysroot: {}", resolved.sysroot_dir.display());
+                    println!("bin_dir: {}", resolved.bin_dir.display());
+                    println!("cc:      {}", resolved.cc.display());
+                    if let Some(cxx) = &resolved.cxx {
+                        println!("cxx:     {}", cxx.display());
+                    }
+                    if let Some(linker) = &resolved.linker {
+                        println!("linker:  {}", linker.display());
+                    }
+                    if let Some(sdkroot) = &resolved.sdkroot {
+                        println!("sdkroot: {}", sdkroot.display());
+                    }
+                    println!("summary: {}", resolved.summary);
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("[xsysroot] error: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Commands::Splat {
             platform,
             accept_license,
@@ -100,6 +186,7 @@ fn main() -> ExitCode {
                     xdroid::splat::run_splat(&xdroid::splat::SplatOptions {
                         ndk_version: xdroid::ndk::DEFAULT_NDK_VERSION.to_string(),
                         api_level: xdroid::ndk::DEFAULT_API_LEVEL,
+                        from,
                         output_dir,
                         cache_dir,
                         clang_bin: None,
@@ -113,6 +200,7 @@ fn main() -> ExitCode {
                         output.unwrap_or_else(|| xmac::splat::default_splat_dir(&cache_dir));
                     xmac::splat::run_splat(&xmac::splat::SplatOptions {
                         product_id: None,
+                        from,
                         output_dir,
                         cache_dir,
                         clang_bin: None,
@@ -196,6 +284,37 @@ fn main() -> ExitCode {
                     ExitCode::FAILURE
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_parses_resolve_subcommand() {
+        let cli = Cli::try_parse_from([
+            "xsysroot",
+            "resolve",
+            "aarch64-linux-android28",
+            "--android-ndk",
+            "/opt/ndk",
+            "--accept-license",
+        ])
+        .unwrap();
+        match cli.command {
+            Commands::Resolve {
+                target,
+                android_ndk,
+                accept_license,
+                ..
+            } => {
+                assert_eq!(target, "aarch64-linux-android28");
+                assert_eq!(android_ndk, Some(PathBuf::from("/opt/ndk")));
+                assert!(accept_license);
+            }
+            _ => panic!("expected resolve subcommand"),
         }
     }
 }

@@ -1186,6 +1186,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "target-lexicon"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1640,6 +1646,7 @@ dependencies = [
  "lzma-rs",
  "ureq",
  "xsysroot-core",
+ "xtarget",
 ]
 
 [[package]]
@@ -1677,6 +1684,7 @@ dependencies = [
  "xmac",
  "xohos",
  "xsysroot-core",
+ "xtarget",
  "xwindows",
 ]
 
@@ -1686,6 +1694,15 @@ version = "0.1.0"
 dependencies = [
  "cli-table",
  "indicatif",
+]
+
+[[package]]
+name = "xtarget"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4858cebd81a2cb6fd9257776857be98697558b812c39b8a65cb2b126c439d8d4"
+dependencies = [
+ "target-lexicon",
 ]
 
 [[package]]
@@ -1716,6 +1733,7 @@ dependencies = [
  "versions",
  "walkdir",
  "xsysroot-core",
+ "xtarget",
  "zip",
 ]
 

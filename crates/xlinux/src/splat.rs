@@ -229,7 +229,7 @@ fn resolve_clang(explicit: Option<&Path>) -> Result<PathBuf, String> {
     Err("clang not found in PATH or Homebrew LLVM (pass --clang <PATH>)".to_string())
 }
 
-fn generate_wrappers(
+pub fn generate_wrappers(
     bin_dir: &Path,
     sysroot: &Path,
     target: &LinuxTarget,

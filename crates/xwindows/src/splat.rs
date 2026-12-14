@@ -413,7 +413,24 @@ fn resolve_sibling_tool(clang: &Path, name: &str) -> String {
     }
 }
 
-fn generate_msvc_wrappers(
+/// Detects whether `dir` already contains a usable local MSVC sysroot layout
+/// (`crt/` + `sdk/`, or `/winsysroot`-style `VC/` + `Windows Kits/`).
+///
+/// Returns `Some((preserve_ms_arch_notation, use_winsysroot_style))` when present.
+pub fn detect_local_msvc_layout(dir: &Path) -> Option<(bool, bool)> {
+    if dir.join("VC").is_dir() && dir.join("Windows Kits").is_dir() {
+        return Some((true, true));
+    }
+    if dir.join("crt").is_dir() && dir.join("sdk").is_dir() {
+        let preserve_ms_arch = dir.join("crt/lib/x64").is_dir()
+            || dir.join("crt/lib/arm64").is_dir()
+            || dir.join("crt/lib/arm").is_dir();
+        return Some((preserve_ms_arch, false));
+    }
+    None
+}
+
+pub fn generate_msvc_wrappers(
     bin_dir: &Path,
     output_dir: &Path,
     target: WindowsTarget,
@@ -574,7 +591,7 @@ fn find_clang_resource_dir(sysroot_dir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn generate_mingw_wrappers(
+pub fn generate_mingw_wrappers(
     bin_dir: &Path,
     sysroot_dir: &Path,
     target: WindowsTarget,

@@ -26,6 +26,7 @@ xlinux = { workspace = true, default-features = false }
 xmac = { workspace = true, default-features = false }
 xohos = { workspace = true, default-features = false }
 xsysroot-core.workspace = true
+xtarget.workspace = true
 xwindows = { workspace = true, default-features = false }
 
 [package.metadata.binstall]

@@ -62,6 +62,10 @@ struct SplatArgs {
     #[arg(long, default_value_t = DEFAULT_API_LEVEL)]
     api: u32,
 
+    /// Local Android NDK directory (e.g. `$ANDROID_NDK_HOME`) or NDK `.zip` archive.
+    #[arg(long)]
+    from: Option<PathBuf>,
+
     /// Destination directory for the splatted `sysroot/` and `bin/` wrappers (defaults to `<cache-dir>/splat`).
     #[arg(long)]
     output: Option<PathBuf>,
@@ -112,6 +116,7 @@ fn main() -> ExitCode {
             let opts = SplatOptions {
                 ndk_version: args.ndk,
                 api_level: args.api,
+                from: args.from,
                 output_dir,
                 cache_dir,
                 clang_bin: args.clang,
@@ -143,6 +148,8 @@ mod tests {
             "r27c",
             "--api",
             "26",
+            "--from",
+            "/opt/android-ndk",
             "--output",
             "/tmp/out",
         ])
@@ -152,6 +159,7 @@ mod tests {
                 assert!(args.accept_license);
                 assert_eq!(args.ndk, "r27c");
                 assert_eq!(args.api, 26);
+                assert_eq!(args.from, Some(PathBuf::from("/opt/android-ndk")));
                 assert_eq!(args.output, Some(PathBuf::from("/tmp/out")));
             }
             _ => panic!("expected splat subcommand"),

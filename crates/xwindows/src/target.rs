@@ -156,67 +156,62 @@ pub struct WindowsTarget {
 
 impl WindowsTarget {
     /// Parses a Windows target triple such as `x86_64-pc-windows-msvc`,
-    /// `aarch64-pc-windows-gnullvm`, or shorthand aliases like `msvc` / `mingw`.
+    /// `aarch64-pc-windows-gnullvm`, or shorthand aliases like `msvc` / `mingw`
+    /// via [`xtarget::Target::parse_loose`].
     pub fn parse(raw: &str) -> Result<Self, String> {
-        let normalized = raw.trim().to_ascii_lowercase();
-        match normalized.as_str() {
-            "msvc" | "x86_64-pc-windows-msvc" | "x86_64-windows-msvc" => Ok(Self {
-                arch: WindowsArch::X86_64,
-                abi: WindowsAbi::Msvc,
-            }),
-            "aarch64-pc-windows-msvc" | "arm64-pc-windows-msvc" | "aarch64-windows-msvc" => {
-                Ok(Self {
-                    arch: WindowsArch::Aarch64,
-                    abi: WindowsAbi::Msvc,
-                })
-            }
-            "i686-pc-windows-msvc" | "x86-pc-windows-msvc" | "i686-windows-msvc" => Ok(Self {
-                arch: WindowsArch::X86,
-                abi: WindowsAbi::Msvc,
-            }),
-            "armv7-pc-windows-msvc" | "thumbv7a-pc-windows-msvc" => Ok(Self {
-                arch: WindowsArch::Armv7,
-                abi: WindowsAbi::Msvc,
-            }),
-            "mingw" | "gnullvm" | "x86_64-pc-windows-gnullvm" | "x86_64-w64-mingw32" => Ok(Self {
-                arch: WindowsArch::X86_64,
-                abi: WindowsAbi::GnuLlvm,
-            }),
-            "aarch64-pc-windows-gnullvm" | "arm64-pc-windows-gnullvm" | "aarch64-w64-mingw32" => {
-                Ok(Self {
-                    arch: WindowsArch::Aarch64,
-                    abi: WindowsAbi::GnuLlvm,
-                })
-            }
-            "i686-pc-windows-gnullvm" | "i686-w64-mingw32" => Ok(Self {
-                arch: WindowsArch::X86,
-                abi: WindowsAbi::GnuLlvm,
-            }),
-            "armv7-pc-windows-gnullvm" | "armv7-w64-mingw32" => Ok(Self {
-                arch: WindowsArch::Armv7,
-                abi: WindowsAbi::GnuLlvm,
-            }),
-            "x86_64-pc-windows-gnu" => Ok(Self {
-                arch: WindowsArch::X86_64,
-                abi: WindowsAbi::Gnu,
-            }),
-            "aarch64-pc-windows-gnu" => Ok(Self {
-                arch: WindowsArch::Aarch64,
-                abi: WindowsAbi::Gnu,
-            }),
-            "i686-pc-windows-gnu" => Ok(Self {
-                arch: WindowsArch::X86,
-                abi: WindowsAbi::Gnu,
-            }),
-            "armv7-pc-windows-gnu" => Ok(Self {
-                arch: WindowsArch::Armv7,
-                abi: WindowsAbi::Gnu,
-            }),
-            _ => Err(format!(
-                "unsupported Windows target `{raw}` (supported: {})",
+        let parsed = xtarget::Target::parse_loose(raw).map_err(|e| {
+            format!(
+                "unsupported Windows target `{raw}` ({e}; supported: {})",
                 KNOWN_TARGETS.join(", ")
-            )),
+            )
+        })?;
+        Self::from_xtarget(&parsed)
+    }
+
+    /// Constructs a [`WindowsTarget`] from an already-parsed [`xtarget::Target`].
+    pub fn from_xtarget(target: &xtarget::Target) -> Result<Self, String> {
+        if target.os() != xtarget::TargetOs::Windows {
+            return Err(format!(
+                "unsupported Windows target `{target}` (detected os: {}; supported: {})",
+                target.os().as_str(),
+                KNOWN_TARGETS.join(", ")
+            ));
         }
+
+        let arch = match target.rust_cfg().arch {
+            "x86_64" => WindowsArch::X86_64,
+            "aarch64" => WindowsArch::Aarch64,
+            "x86" => WindowsArch::X86,
+            "arm" => WindowsArch::Armv7,
+            other => {
+                return Err(format!(
+                    "unsupported Windows architecture `{other}` in `{target}` (supported: {})",
+                    KNOWN_TARGETS.join(", ")
+                ));
+            }
+        };
+
+        let abi = match target.windows_abi() {
+            Some(
+                xtarget::WindowsAbi::Msvc
+                | xtarget::WindowsAbi::UwpMsvc
+                | xtarget::WindowsAbi::Win7Msvc,
+            ) => WindowsAbi::Msvc,
+            Some(xtarget::WindowsAbi::GnuLlvm) => WindowsAbi::GnuLlvm,
+            Some(
+                xtarget::WindowsAbi::Gnu
+                | xtarget::WindowsAbi::UwpGnu
+                | xtarget::WindowsAbi::Win7Gnu,
+            ) => WindowsAbi::Gnu,
+            _ => {
+                return Err(format!(
+                    "unsupported Windows ABI in `{target}` (supported: {})",
+                    KNOWN_TARGETS.join(", ")
+                ));
+            }
+        };
+
+        Ok(Self { arch, abi })
     }
 
     /// Canonical Rust target triple string (e.g. `x86_64-pc-windows-msvc`).
@@ -259,6 +254,14 @@ impl WindowsTarget {
     }
 }
 
+impl TryFrom<&xtarget::Target> for WindowsTarget {
+    type Error = String;
+
+    fn try_from(target: &xtarget::Target) -> Result<Self, Self::Error> {
+        Self::from_xtarget(target)
+    }
+}
+
 impl fmt::Display for WindowsTarget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.triple())
@@ -285,6 +288,21 @@ mod tests {
         let alias = WindowsTarget::parse("mingw").unwrap();
         assert_eq!(alias.triple(), "x86_64-pc-windows-gnullvm");
 
+        let msvc_alias = WindowsTarget::parse("msvc").unwrap();
+        assert_eq!(msvc_alias.triple(), "x86_64-pc-windows-msvc");
+
+        let gnu_target = WindowsTarget::parse("x86_64-pc-windows-gnu").unwrap();
+        assert_eq!(gnu_target.abi, WindowsAbi::Gnu);
+
+        let w64 = WindowsTarget::parse("x86_64-w64-mingw32").unwrap();
+        assert_eq!(w64.triple(), "x86_64-pc-windows-gnullvm");
+
+        let xt = xtarget::Target::parse_loose("aarch64-pc-windows-msvc").unwrap();
+        let from_xt = WindowsTarget::try_from(&xt).unwrap();
+        assert_eq!(from_xt.arch, WindowsArch::Aarch64);
+        assert_eq!(from_xt.abi, WindowsAbi::Msvc);
+
         assert!(WindowsTarget::parse("unknown-pc-windows-msvc").is_err());
+        assert!(WindowsTarget::parse("x86_64-unknown-linux-gnu").is_err());
     }
 }

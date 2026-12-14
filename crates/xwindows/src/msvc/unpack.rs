@@ -669,7 +669,10 @@ pub(crate) fn unpack(
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::msvc::{Payload, PayloadKind, util::{ProgressTarget, Sha256}};
+    use crate::msvc::{
+        Payload, PayloadKind,
+        util::{ProgressTarget, Sha256},
+    };
     use std::io::Write;
     use std::sync::Arc;
     use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};

@@ -25,6 +25,10 @@ pub struct DownloadOptions {
 pub struct SplatOptions {
     pub ndk_version: String,
     pub api_level: u32,
+    /// Optional local Android NDK directory (e.g. `$ANDROID_NDK_HOME`), prebuilt `sysroot/`
+    /// directory, or local NDK `.zip` archive. When provided (or when `ANDROID_NDK_HOME` /
+    /// `ANDROID_NDK_ROOT` is set), remote download and license prompts are skipped.
+    pub from: Option<PathBuf>,
     pub output_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub clang_bin: Option<PathBuf>,
@@ -77,7 +81,113 @@ pub fn run_download(opts: &DownloadOptions) -> Result<(), String> {
     Ok(())
 }
 
+/// Auto-detects a local Android NDK installation from `ANDROID_NDK_HOME` or `ANDROID_NDK_ROOT`.
+pub fn detect_local_ndk() -> Option<PathBuf> {
+    for var in ["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT"] {
+        if let Ok(val) = env::var(var) {
+            let trimmed = val.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let p = PathBuf::from(trimmed);
+            if resolve_local_ndk_sysroot(&p).is_ok() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn is_ndk_sysroot_dir(dir: &Path) -> bool {
+    dir.is_dir() && (dir.join("usr/include").is_dir() || dir.join("usr/lib").is_dir())
+}
+
+/// Resolves the LLVM `sysroot/` directory from a local Android NDK root
+/// (`$ANDROID_NDK_HOME`), a `toolchains/llvm/prebuilt/<host>` directory, or a direct
+/// `sysroot/` directory.
+pub fn resolve_local_ndk_sysroot(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_dir() {
+        return Err(format!(
+            "local Android NDK path is not a directory: {}",
+            path.display()
+        ));
+    }
+    if is_ndk_sysroot_dir(path) {
+        return Ok(path.to_path_buf());
+    }
+    let direct_sysroot = path.join("sysroot");
+    if is_ndk_sysroot_dir(&direct_sysroot) {
+        return Ok(direct_sysroot);
+    }
+    let prebuilt_root = path.join("toolchains/llvm/prebuilt");
+    if prebuilt_root.is_dir() {
+        let mut hosts: Vec<PathBuf> = fs::read_dir(&prebuilt_root)
+            .map_err(|e| format!("failed reading {}: {e}", prebuilt_root.display()))?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        hosts.sort();
+        for host_dir in hosts {
+            let candidate = host_dir.join("sysroot");
+            if is_ndk_sysroot_dir(&candidate) {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err(format!(
+        "could not locate Android NDK `sysroot/` under `{}` \
+         (expected `usr/include`, `sysroot/usr/include`, or `toolchains/llvm/prebuilt/<host>/sysroot`)",
+        path.display()
+    ))
+}
+
 pub fn run_splat(opts: &SplatOptions) -> Result<(), String> {
+    let local_source = opts.from.clone().or_else(detect_local_ndk);
+    if let Some(from_path) = local_source {
+        if from_path.is_dir() {
+            let sysroot_dir = resolve_local_ndk_sysroot(&from_path)?;
+            let clang = resolve_clang(opts.clang_bin.as_deref())?;
+            let bin_dir = opts.output_dir.join("bin");
+            generate_wrappers(&bin_dir, &sysroot_dir, &clang, opts.api_level)?;
+            if opts.verbose {
+                eprintln!(
+                    "[xdroid] ready (local NDK): sysroot at {}, wrappers at {}",
+                    sysroot_dir.display(),
+                    bin_dir.display()
+                );
+            }
+            return Ok(());
+        }
+        if from_path.is_file() {
+            let dest_sysroot = opts.output_dir.join("sysroot");
+            if dest_sysroot.exists() {
+                fs::remove_dir_all(&dest_sysroot)
+                    .map_err(|e| format!("failed to clean {}: {e}", dest_sysroot.display()))?;
+            }
+            fs::create_dir_all(&dest_sysroot)
+                .map_err(|e| format!("failed to create {}: {e}", dest_sysroot.display()))?;
+            let sysroot_pb = make_bytes_bar("Sysroot", 0, "📦", "unpacking");
+            extract_sysroot_zip(&from_path, &dest_sysroot, &sysroot_pb)?;
+
+            let clang = resolve_clang(opts.clang_bin.as_deref())?;
+            let bin_dir = opts.output_dir.join("bin");
+            generate_wrappers(&bin_dir, &dest_sysroot, &clang, opts.api_level)?;
+            if opts.verbose {
+                eprintln!(
+                    "[xdroid] ready (local zip): sysroot at {}, wrappers at {}",
+                    dest_sysroot.display(),
+                    bin_dir.display()
+                );
+            }
+            return Ok(());
+        }
+        return Err(format!(
+            "specified --from path does not exist: {}",
+            from_path.display()
+        ));
+    }
+
     ensure_license_accepted(opts.accept_license)?;
 
     let host_os = host_ndk_os()?;
@@ -360,7 +470,7 @@ fn resolve_clang(explicit: Option<&Path>) -> Result<PathBuf, String> {
     Err("clang not found in PATH or Homebrew LLVM (pass --clang <PATH>)".to_string())
 }
 
-fn generate_wrappers(
+pub fn generate_wrappers(
     bin_dir: &Path,
     sysroot: &Path,
     clang: &Path,
@@ -432,6 +542,50 @@ mod tests {
         let text = fs::read_to_string(&aarch64_cc).unwrap();
         assert!(text.contains("--target=aarch64-linux-android24"));
         assert!(text.contains("--sysroot="));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn resolves_local_ndk_sysroot_layouts_and_splats_without_download() {
+        let tmp = std::env::temp_dir().join("xdroid_local_ndk_test");
+        let _ = fs::remove_dir_all(&tmp);
+
+        let ndk_root = tmp.join("android-ndk-r27c");
+        let prebuilt = ndk_root.join("toolchains/llvm/prebuilt/linux-x86_64");
+        let sysroot = prebuilt.join("sysroot");
+        fs::create_dir_all(sysroot.join("usr/include")).unwrap();
+        fs::create_dir_all(sysroot.join("usr/lib/aarch64-linux-android")).unwrap();
+
+        assert_eq!(resolve_local_ndk_sysroot(&ndk_root).unwrap(), sysroot);
+        assert_eq!(resolve_local_ndk_sysroot(&prebuilt).unwrap(), sysroot);
+        assert_eq!(resolve_local_ndk_sysroot(&sysroot).unwrap(), sysroot);
+
+        let mock_clang =
+            tmp.join("llvm/bin")
+                .join(if cfg!(windows) { "clang.exe" } else { "clang" });
+        fs::create_dir_all(mock_clang.parent().unwrap()).unwrap();
+        fs::write(&mock_clang, "#!/bin/sh\n").unwrap();
+
+        let out_dir = tmp.join("out");
+        run_splat(&SplatOptions {
+            ndk_version: crate::ndk::DEFAULT_NDK_VERSION.to_string(),
+            api_level: 28,
+            from: Some(ndk_root),
+            output_dir: out_dir.clone(),
+            cache_dir: tmp.join("cache"),
+            clang_bin: Some(mock_clang),
+            // Must succeed without accepting license when using local NDK.
+            accept_license: false,
+            verbose: false,
+        })
+        .unwrap();
+
+        let cc = xsysroot_core::wrapper_path(&out_dir.join("bin"), "aarch64-linux-android28-clang");
+        assert!(cc.is_file());
+        let text = fs::read_to_string(&cc).unwrap();
+        assert!(text.contains("--target=aarch64-linux-android28"));
+        assert!(text.contains(&sysroot.display().to_string()));
 
         let _ = fs::remove_dir_all(&tmp);
     }

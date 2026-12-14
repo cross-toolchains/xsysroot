@@ -53,6 +53,10 @@ struct SplatArgs {
     #[arg(long)]
     product: Option<String>,
 
+    /// Local `MacOSX.sdk` directory, `Xcode.app`, or `CommandLineTools` path.
+    #[arg(long)]
+    from: Option<PathBuf>,
+
     /// Destination directory for `MacOSX.sdk` and `bin/` wrappers (defaults to `<cache-dir>/splat`).
     #[arg(long)]
     output: Option<PathBuf>,
@@ -117,6 +121,7 @@ fn main() -> ExitCode {
             let output_dir = args.output.unwrap_or_else(|| default_splat_dir(&cache_dir));
             let opts = SplatOptions {
                 product_id: args.product,
+                from: args.from,
                 output_dir,
                 cache_dir,
                 clang_bin: args.clang,

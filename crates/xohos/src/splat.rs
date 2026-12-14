@@ -407,7 +407,7 @@ fn link_host_clang_resource_headers(clang: &Path, resource_dir: &Path) {
     }
 }
 
-fn generate_wrappers(
+pub fn generate_wrappers(
     bin_dir: &Path,
     sysroot: &Path,
     resource_dir: &Path,

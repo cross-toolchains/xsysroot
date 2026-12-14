@@ -43,6 +43,7 @@ ureq = { workspace = true, features = ["gzip", "platform-verifier"] }
 versions = "7.0"
 walkdir = "2.5"
 xsysroot-core.workspace = true
+xtarget.workspace = true
 zip.workspace = true
 
 [package.metadata.binstall]

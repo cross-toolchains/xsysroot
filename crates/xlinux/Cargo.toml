@@ -25,6 +25,7 @@ indicatif.workspace = true
 lzma-rs.workspace = true
 ureq.workspace = true
 xsysroot-core.workspace = true
+xtarget.workspace = true
 
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }.{ archive-format }"
