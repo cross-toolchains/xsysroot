@@ -102,6 +102,7 @@ pub fn run_download(opts: &DownloadOptions) -> Result<(), String> {
                 opts.sdk_version.clone(),
                 opts.crt_version.clone(),
                 opts.include_atl,
+                false,
                 msvc::Ops::Download,
             )
         }
@@ -155,6 +156,7 @@ fn run_splat_msvc(opts: &SplatOptions) -> Result<(), String> {
         opts.sdk_version.clone(),
         opts.crt_version.clone(),
         opts.include_atl,
+        opts.include_debug_libs,
         msvc::Ops::Splat(splat_cfg),
     )?;
 
@@ -222,6 +224,7 @@ fn run_msvc_op(
     sdk_version: Option<String>,
     crt_version: Option<String>,
     include_atl: bool,
+    include_debug_libs: bool,
     op: msvc::Ops,
 ) -> Result<(), String> {
     let msvc_cache = cache_dir.join("msvc");
@@ -266,6 +269,7 @@ fn run_msvc_op(
         arches,
         variants,
         include_atl,
+        include_debug_libs,
         false,
         sdk_version,
         crt_version,

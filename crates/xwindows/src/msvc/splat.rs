@@ -208,8 +208,9 @@ pub(crate) fn splat(
             src.push("lib");
             let mut target = roots.crt.join("lib");
 
-            let spectre = (variants & Variant::Spectre as u32) != 0;
-            if spectre {
+            // The regular and spectre ATL libs are separate packages; only the
+            // spectre payload lives under `lib/spectre` (cargo-xwin#248).
+            if variant == Some(Variant::Spectre) {
                 src.push("spectre");
                 target.push("spectre");
             }
@@ -686,6 +687,8 @@ pub(crate) fn splat(
                                             "mstcpip.h" => Some("Mstcpip.h"),
                                             // https://github.com/ponylang/ponyc/blob/8d41d6650b48b9733cd675df199588e6fccc6346/src/common/platform.h#L191
                                             "basetsd.h" => Some("BaseTsd.h"),
+                                            // https://github.com/Jake-Shadle/xwin/issues/153
+                                            "ip2string.h" => Some("Ip2string.h"),
                                             _ => None,
                                         } {
                                             tar.pop();
@@ -724,6 +727,10 @@ pub(crate) fn splat(
                                     if let Some(additional_name) = match fname_str {
                                         "kernel32.Lib" => Some("Kernel32.lib"),
                                         "iphlpapi.lib" => Some("Iphlpapi.lib"),
+                                        // Linked by onnxruntime, eg via the `ort` crate:
+                                        // https://github.com/Jake-Shadle/xwin/issues/145
+                                        "directml.lib" => Some("DirectML.lib"),
+                                        "pathcch.lib" => Some("PathCch.lib"),
                                         _ => None,
                                     } {
                                         tar.pop();
@@ -781,54 +788,6 @@ pub(crate) fn splat(
                 Ok(sdk_headers)
             })
             .collect_into_vec(&mut results);
-
-        if !config.use_winsysroot_style {
-            match kind {
-                PayloadKind::SdkLibs => {
-                    // Symlink sdk/lib/{sdkversion} -> sdk/lib, regardless of filesystem case sensitivity.
-                    let mut versioned_linkname = roots.sdk.clone();
-                    versioned_linkname.push("lib");
-                    versioned_linkname.push(sdk_version);
-
-                    // Multiple architectures both have a lib dir,
-                    // but we only need to create this symlink once.
-                    if !versioned_linkname.exists() {
-                        crate::msvc::symlink_on_windows_too(".", &versioned_linkname)?;
-                    }
-
-                    // https://github.com/llvm/llvm-project/blob/release/14.x/clang/lib/Driver/ToolChains/MSVC.cpp#L1102
-                    if config.enable_symlinks {
-                        let mut title_case = roots.sdk.clone();
-                        title_case.push("Lib");
-                        if !title_case.exists() {
-                            symlink("lib", &title_case)?;
-                        }
-                    }
-                }
-                PayloadKind::SdkHeaders => {
-                    // Symlink sdk/include/{sdkversion} -> sdk/include, regardless of filesystem case sensitivity.
-                    let mut versioned_linkname = roots.sdk.clone();
-                    versioned_linkname.push("include");
-                    versioned_linkname.push(sdk_version);
-
-                    // Desktop and Store variants both have an include dir,
-                    // but we only need to create this symlink once.
-                    if !versioned_linkname.exists() {
-                        crate::msvc::symlink_on_windows_too(".", &versioned_linkname)?;
-                    }
-
-                    // https://github.com/llvm/llvm-project/blob/release/14.x/clang/lib/Driver/ToolChains/MSVC.cpp#L1340-L1346
-                    if config.enable_symlinks {
-                        let mut title_case = roots.sdk.clone();
-                        title_case.push("Include");
-                        if !title_case.exists() {
-                            symlink("include", &title_case)?;
-                        }
-                    }
-                }
-                _ => (),
-            };
-        }
     }
 
     item.progress.finish_with_message("📦 splatted");
@@ -836,6 +795,38 @@ pub(crate) fn splat(
     let headers = results.into_iter().collect::<Result<Vec<_>, _>>()?;
 
     Ok(headers.into_iter().find_map(|headers| headers))
+}
+
+/// Creates top-level versioned and title-case symlinks under `sdk/lib` and `sdk/include`
+/// once all payloads have been splatted, avoiding parallel `EEXIST` races.
+pub(crate) fn finalize_sdk_links(
+    roots: &SplatRoots,
+    sdk_version: &str,
+    enable_symlinks: bool,
+) -> Result<(), Error> {
+    for (dir, title_case) in [("lib", "Lib"), ("include", "Include")] {
+        let base = roots.sdk.join(dir);
+        if !base.exists() {
+            continue;
+        }
+
+        // Symlink sdk/{dir}/{sdk_version} -> sdk/{dir}, regardless of filesystem case sensitivity.
+        let versioned = base.join(sdk_version);
+        if !versioned.exists() {
+            crate::msvc::symlink_on_windows_too(".", &versioned)?;
+        }
+
+        // https://github.com/llvm/llvm-project/blob/release/14.x/clang/lib/Driver/ToolChains/MSVC.cpp#L1102
+        // https://github.com/llvm/llvm-project/blob/release/14.x/clang/lib/Driver/ToolChains/MSVC.cpp#L1340-L1346
+        if enable_symlinks {
+            let titled = roots.sdk.join(title_case);
+            if !titled.exists() {
+                symlink(dir, &titled)?;
+            }
+        }
+    }
+
+    Ok(())
 }
 
 pub(crate) fn finalize_splat(
@@ -1079,5 +1070,26 @@ mod test {
         assert_eq!(angry_crt_alias("msvcrtd.lib"), Some("MSVCRTD.lib"));
         assert_eq!(angry_crt_alias("oldnames.lib"), Some("OLDNAMES.lib"));
         assert_eq!(angry_crt_alias("vcruntime.lib"), None);
+    }
+
+    #[test]
+    fn finalize_sdk_links_creates_versioned_symlinks() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = crate::msvc::PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
+        let sdk = root.join("sdk");
+        std::fs::create_dir_all(sdk.join("include/um")).unwrap();
+        std::fs::create_dir_all(sdk.join("lib/um")).unwrap();
+
+        let roots = super::SplatRoots {
+            root: root.clone(),
+            crt: root.join("crt"),
+            sdk: sdk.clone(),
+            vcrd: root.join("vcrd"),
+            src: root.join("unpack"),
+        };
+
+        super::finalize_sdk_links(&roots, "10.0.26100", false).unwrap();
+        assert!(sdk.join("include/10.0.26100/um").exists());
+        assert!(sdk.join("lib/10.0.26100/um").exists());
     }
 }

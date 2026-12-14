@@ -55,10 +55,8 @@ pub(crate) fn download(
                         filename: pay
                             .file_name
                             .strip_prefix("Installers")
-                            // v18 now includes files that have correct path separators, so we just skip the path separator
-                            // regardless of it it's forward or backwards, and hope that MS doesn't decide to start naming
-                            // stuff with Installers as a prefix instead of a directory name
-                            .map_or(pay.file_name.as_str(), |s| &s[1..])
+                            .and_then(|s| s.strip_prefix('/').or_else(|| s.strip_prefix('\\')))
+                            .unwrap_or(pay.file_name.as_str())
                             .into(),
                         sha256: pay.sha256.clone(),
                         url: pay.url.clone(),
@@ -110,7 +108,7 @@ fn download_cabs(
             // 2 - DiskPrompt
             // 3 - Cabinet name
             // ...
-            if row.len() >= 3 {
+            if row.len() >= 4 {
                 // For some reason most/all of the msi files contain a NULL cabinet
                 // in the first position which is useless
                 row[3]

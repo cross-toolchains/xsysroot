@@ -35,8 +35,8 @@ impl<'de> Deserialize<'de> for Payload {
                 let mut size = None;
                 let mut url = None;
 
-                while let Some(k) = map.next_key()? {
-                    match k {
+                while let Some(k) = map.next_key::<std::borrow::Cow<'_, str>>()? {
+                    match k.as_ref() {
                         "fileName" => file_name = Some(map.next_value()?),
                         "sha256" => sha256 = Some(map.next_value()?),
                         "size" => size = Some(map.next_value()?),
@@ -140,6 +140,8 @@ pub enum ItemKind {
     Workload,
     /// Plain zip file (ie not vsix). Unused.
     Zip,
+    /// Any other / future VS manifest item type. Unused.
+    Other,
 }
 
 impl<'de> Deserialize<'de> for ItemKind {
@@ -169,12 +171,7 @@ impl<'de> Deserialize<'de> for ItemKind {
             "WindowsFeature" => WindowsFeature,
             "Workload" => Workload,
             "Zip" => Zip,
-            _ => {
-                return Err(de::Error::unknown_variant(
-                    s.as_ref(),
-                    &["Vsix", "Msi", "Manifest"],
-                ));
-            }
+            _ => Other,
         };
 
         Ok(v)
@@ -259,8 +256,8 @@ impl<'de> Deserialize<'de> for ManifestItem {
                 let mut dependencies = BTreeMap::default();
                 let mut install_sizes = None;
 
-                while let Some(k) = map.next_key()? {
-                    match k {
+                while let Some(k) = map.next_key::<std::borrow::Cow<'_, str>>()? {
+                    match k.as_ref() {
                         "id" => id = Some(map.next_value()?),
                         "version" => version = Some(map.next_value()?),
                         "type" => kind = Some(map.next_value()?),
@@ -482,4 +479,54 @@ pub fn get_package_manifest(
 
 pub struct PackageManifest {
     pub packages: BTreeMap<String, ManifestItem>,
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn deserialize_manifest_ignores_unknown_item_types() {
+        let json = r#"{
+            "manifestVersion": "1.1",
+            "channelItems": [
+                {
+                    "id": "Microsoft.VisualStudio.Product.BuildTools",
+                    "version": "17.10.0",
+                    "type": "FutureNewItemType",
+                    "extraField": 123,
+                    "dependencies": {
+                        "Microsoft.VisualStudio.Component.VC.14.40.17.10.x86.x64": {
+                            "version": "[17.10,18.0)",
+                            "type": "Recommended"
+                        }
+                    }
+                },
+                {
+                    "id": "Microsoft.VisualStudio.Manifests.VisualStudio",
+                    "version": "17.10.0",
+                    "type": "Manifest",
+                    "payloads": [
+                        {
+                            "fileName": "VisualStudio.vsman",
+                            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                            "size": 42,
+                            "url": "https://example.invalid/vsman"
+                        }
+                    ]
+                }
+            ]
+        }"#;
+
+        let manifest: Manifest = serde_json::from_str(json).unwrap();
+        assert_eq!(manifest.channel_items.len(), 2);
+        assert_eq!(manifest.channel_items[0].kind, ItemKind::Other);
+        assert!(
+            manifest.channel_items[0]
+                .dependencies
+                .contains_key("Microsoft.VisualStudio.Component.VC.14.40.17.10.x86.x64")
+        );
+        assert_eq!(manifest.channel_items[1].kind, ItemKind::Manifest);
+        assert_eq!(manifest.channel_items[1].payloads.len(), 1);
+    }
 }

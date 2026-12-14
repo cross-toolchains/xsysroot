@@ -82,6 +82,9 @@ impl Ctx {
             cp.push(short_path);
             cp
         };
+        // Some manifest payload URLs contain raw spaces, which aren't valid in a URI
+        // https://github.com/Jake-Shadle/xwin/issues/188
+        let url = url.as_ref().replace(' ', "%20");
 
         if cache_path.exists() {
             tracing::debug!("verifying existing cached dl file");
@@ -150,7 +153,7 @@ impl Ctx {
          -> Result<bytes::BytesMut, DownloadError> {
             let res = self
                 .client
-                .get(url.as_ref())
+                .get(url.as_str())
                 .call()
                 .map_err(DownloadError::Ureq)?;
 
@@ -163,7 +166,7 @@ impl Ctx {
             if body.capacity() > 0 {
                 if body.capacity() as u64 != content_length {
                     tracing::warn!(
-                        url = url.as_ref(),
+                        url = url.as_str(),
                         "a previous HTTP GET had a content-length of {}, but we now received a content-length of {content_length}",
                         body.capacity()
                     );
@@ -201,8 +204,8 @@ impl Ctx {
             }
         };
 
-        let mut tries = self.http_retry + 1;
-        let total = tries;
+        let total = self.http_retry.saturating_add(1);
+        let mut tries = total;
         let mut body = bytes::BytesMut::new();
 
         while tries > 0 {
@@ -233,25 +236,25 @@ impl Ctx {
 
                     if tries > 0 {
                         tracing::warn!(
-                            url = url.as_ref(),
+                            url = url.as_str(),
                             "HTTP GET failed to retrieve entire body, retrying"
                         );
                     }
                 }
                 Err(DownloadError::Ureq(err)) => {
                     return Err(err)
-                        .with_context(|| format!("HTTP GET request for {} failed", url.as_ref()));
+                        .with_context(|| format!("HTTP GET request for {} failed", url.as_str()));
                 }
                 Err(DownloadError::Io(err)) => {
                     return Err(err)
-                        .with_context(|| format!("failed to retrieve body for {}", url.as_ref()));
+                        .with_context(|| format!("failed to retrieve body for {}", url.as_str()));
                 }
             }
         }
 
         anyhow::bail!(
             "failed to retrieve {} after {total} tries due to I/O failures reading the response body, try using --http-retries to increase the retry count",
-            url.as_ref()
+            url.as_str()
         );
     }
 
@@ -413,6 +416,10 @@ impl Ctx {
         };
 
         let splat_links = || -> anyhow::Result<()> {
+            if !sc.use_winsysroot_style {
+                crate::msvc::splat::finalize_sdk_links(&roots, &sdk_version, enable_symlinks)?;
+            }
+
             if enable_symlinks {
                 let crt_ft = crt_ft.lock().take();
                 let atl_ft = atl_ft.lock().take();

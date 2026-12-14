@@ -219,7 +219,20 @@ pub(crate) fn unpack(
                 if fname.starts_with("Contents/")
                     && (fname.contains("lib") || fname.contains("include"))
                 {
-                    to_extract.push(findex);
+                    // Only the components from the first `lib`/`include` onward
+                    // are written, so validate exactly those (cargo-xwin 75cb089)
+                    let rel_path: PathBuf = Path::new(fname)
+                        .components()
+                        .skip_while(|comp| comp.as_str() != "lib" && comp.as_str() != "include")
+                        .collect();
+                    anyhow::ensure!(
+                        !rel_path.as_str().is_empty()
+                            && rel_path
+                                .components()
+                                .all(|comp| matches!(comp, camino::Utf8Component::Normal(_))),
+                        "unsafe zip entry path '{fname}' in {pkg}"
+                    );
+                    to_extract.push((findex, rel_path));
                     total_uncompressed += file.size();
                 }
             }
@@ -228,17 +241,9 @@ pub(crate) fn unpack(
 
             let mut total_compressed = 0;
 
-            for findex in to_extract {
-                let mut file = zip.by_index(findex).unwrap();
-                let zip_path = Path::new(file.name());
-                let mut fs_path = output_dir.clone();
-
-                for comp in zip_path
-                    .components()
-                    .skip_while(|comp| comp.as_str() != "lib" && comp.as_str() != "include")
-                {
-                    fs_path.push(comp);
-                }
+            for (findex, rel_path) in to_extract {
+                let mut file = zip.by_index(findex)?;
+                let fs_path = output_dir.join(&rel_path);
 
                 if let Some(parent) = fs_path.parent()
                     && !parent.exists()
@@ -263,8 +268,7 @@ pub(crate) fn unpack(
 
                 item.progress.inc(decompressed);
 
-                let tree_path = fs_path.strip_prefix(&output_dir).unwrap();
-                tree.push(tree_path, decompressed);
+                tree.push(&rel_path, decompressed);
 
                 total_compressed += file.compressed_size();
             }
@@ -285,10 +289,7 @@ pub(crate) fn unpack(
             fn fix_name(name: &msi::Value) -> Result<&str, Error> {
                 let name = name.as_str().context("filename is not a string")?;
 
-                Ok(match name.find('|') {
-                    Some(ind) => &name[ind + 1..],
-                    None => name,
-                })
+                Ok(name.rsplit_once('|').map_or(name, |(_, real)| real))
             }
 
             let components = {
@@ -476,21 +477,34 @@ pub(crate) fn unpack(
                             Err(e) => return Err(e).transpose(),
                         };
 
-                        if let Some(camino::Utf8Component::Normal(
-                            "Catalogs" | "bin" | "Source" | "SourceDir",
-                        )) = dir
-                            .strip_prefix(&output_dir)
-                            .ok()
-                            .and_then(|rel| rel.components().next())
-                        {
+                        let skip_dir = match dir.components().next() {
+                            Some(camino::Utf8Component::Normal("Catalogs" | "bin" | "Source")) => {
+                                true
+                            }
+                            Some(camino::Utf8Component::Normal("SourceDir")) => {
+                                item.payload.kind != crate::msvc::PayloadKind::VcrDebug
+                            }
+                            _ => false,
+                        };
+                        if skip_dir {
                             return None;
+                        }
+
+                        let name = dir.join(fname);
+                        if !name
+                            .components()
+                            .all(|comp| matches!(comp, camino::Utf8Component::Normal(_)))
+                        {
+                            return Some(Err(anyhow::anyhow!(
+                                "unsafe MSI file path '{name}' in {pkg}"
+                            )));
                         }
 
                         uncompressed += size;
 
                         let cf = CabFile {
                             id: id.to_owned(),
-                            name: dir.join(fname),
+                            name,
                             sequence: seq,
                             size,
                         };
@@ -567,15 +581,13 @@ pub(crate) fn unpack(
                 }
             }
 
-            let mut results = Vec::new();
-
             use rayon::prelude::*;
 
             let tree = parking_lot::Mutex::new(FileTree::new());
 
             chunks
                 .into_par_iter()
-                .map(|chunk| -> Result<(), Error> {
+                .try_for_each(|chunk| -> Result<(), Error> {
                     let mut cab = cab::Cabinet::new(std::io::Cursor::new(chunk.cab)).unwrap();
 
                     let cab_path = &cabs[chunk.cab_index].path;
@@ -626,8 +638,7 @@ pub(crate) fn unpack(
                     }
 
                     Ok(())
-                })
-                .collect_into_vec(&mut results);
+                })?;
 
             (tree.into_inner(), uncompressed)
         }
@@ -653,4 +664,124 @@ pub(crate) fn unpack(
     )?;
 
     Ok(tree)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::msvc::{Payload, PayloadKind, util::{ProgressTarget, Sha256}};
+    use std::io::Write;
+    use std::sync::Arc;
+    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+    fn build_vsix(entries: &[(&str, &[u8])]) -> bytes::Bytes {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = ZipWriter::new(&mut buf);
+            let options =
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            for (name, content) in entries {
+                writer.start_file(*name, options).unwrap();
+                writer.write_all(content).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        bytes::Bytes::from(buf.into_inner())
+    }
+
+    #[test]
+    fn unpack_vsix_extracts_headers_and_libs() {
+        let temp = tempfile::tempdir().unwrap();
+        let work_dir = PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
+        let ctx = Arc::new(
+            Ctx::with_dir(
+                work_dir.clone(),
+                ProgressTarget::Hidden,
+                ureq::Agent::new_with_defaults(),
+                0,
+            )
+            .unwrap(),
+        );
+
+        let vsix = build_vsix(&[
+            (
+                "Contents/VC/Tools/MSVC/14.40/include/vcruntime.h",
+                b"// header",
+            ),
+            (
+                "Contents/VC/Tools/MSVC/14.40/lib/x64/libcmt.lib",
+                b"lib-bytes",
+            ),
+            ("Contents/VC/Tools/MSVC/14.40/bin/cl.exe", b"ignored-bin"),
+            ("catalog.json", b"{}"),
+        ]);
+
+        let item = crate::msvc::WorkItem {
+            progress: indicatif::ProgressBar::hidden(),
+            payload: Arc::new(Payload {
+                filename: PathBuf::from("crt.vsix"),
+                sha256: Sha256::digest(&vsix),
+                url: String::new(),
+                size: vsix.len() as u64,
+                install_size: None,
+                kind: PayloadKind::CrtHeaders,
+                target_arch: None,
+                variant: None,
+            }),
+        };
+
+        let tree = unpack(ctx, &item, PayloadContents::Vsix(vsix)).unwrap();
+        assert_eq!(tree.stats().0, 2);
+        assert!(tree.subtree(Path::new("include")).is_some());
+        assert!(tree.subtree(Path::new("lib/x64")).is_some());
+
+        let unpack_root = work_dir.join("unpack/crt.vsix");
+        assert_eq!(
+            std::fs::read(unpack_root.join("include/vcruntime.h")).unwrap(),
+            b"// header"
+        );
+        assert_eq!(
+            std::fs::read(unpack_root.join("lib/x64/libcmt.lib")).unwrap(),
+            b"lib-bytes"
+        );
+        assert!(!unpack_root.join("bin/cl.exe").exists());
+    }
+
+    #[test]
+    fn unpack_vsix_rejects_path_traversal_entry() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp_root = PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
+        let work_dir = temp_root.join("work");
+        let ctx = Arc::new(
+            Ctx::with_dir(
+                work_dir,
+                ProgressTarget::Hidden,
+                ureq::Agent::new_with_defaults(),
+                0,
+            )
+            .unwrap(),
+        );
+
+        let vsix = build_vsix(&[("Contents/a/b/c/d/e/include/../../../../x/evil.h", b"pwn")]);
+        let item = crate::msvc::WorkItem {
+            progress: indicatif::ProgressBar::hidden(),
+            payload: Arc::new(Payload {
+                filename: PathBuf::from("evil.vsix"),
+                sha256: Sha256::digest(&vsix),
+                url: String::new(),
+                size: vsix.len() as u64,
+                install_size: None,
+                kind: PayloadKind::CrtHeaders,
+                target_arch: None,
+                variant: None,
+            }),
+        };
+
+        let err = unpack(ctx, &item, PayloadContents::Vsix(vsix)).unwrap_err();
+        assert!(
+            err.to_string().contains("unsafe zip entry path"),
+            "unexpected error: {err:#}"
+        );
+        assert!(!temp_root.join("x/evil.h").exists());
+    }
 }
