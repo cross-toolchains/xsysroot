@@ -834,9 +834,14 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
 
         let mock_ndk = tmp.join("android-ndk-r27c");
-        let mock_sysroot = mock_ndk.join("toolchains/llvm/prebuilt/darwin-x86_64/sysroot");
-        fs::create_dir_all(mock_sysroot.join("usr/include")).unwrap();
-        let mock_clang = make_mock_clang(&tmp.join("llvm/bin"));
+        let mock_sysroot = mock_ndk
+            .join("toolchains")
+            .join("llvm")
+            .join("prebuilt")
+            .join("darwin-x86_64")
+            .join("sysroot");
+        fs::create_dir_all(mock_sysroot.join("usr").join("include")).unwrap();
+        let mock_clang = make_mock_clang(&tmp.join("llvm").join("bin"));
         let out_dir = tmp.join("out");
 
         let resolved = resolve_sysroot(
@@ -868,12 +873,18 @@ mod tests {
         let tmp = env::temp_dir().join("xsysroot_facade_local_macos_test");
         let _ = fs::remove_dir_all(&tmp);
 
-        let mock_sdk = tmp.join(
-            "Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.2.sdk",
-        );
-        fs::create_dir_all(mock_sdk.join("usr/include")).unwrap();
+        let mock_sdk = tmp
+            .join("Xcode.app")
+            .join("Contents")
+            .join("Developer")
+            .join("Platforms")
+            .join("MacOSX.platform")
+            .join("Developer")
+            .join("SDKs")
+            .join("MacOSX15.2.sdk");
+        fs::create_dir_all(mock_sdk.join("usr").join("include")).unwrap();
         fs::write(mock_sdk.join("SDKSettings.json"), "{}").unwrap();
-        let mock_clang = make_mock_clang(&tmp.join("llvm/bin"));
+        let mock_clang = make_mock_clang(&tmp.join("llvm").join("bin"));
         let out_dir = tmp.join("out");
 
         let resolved = resolve_sysroot(

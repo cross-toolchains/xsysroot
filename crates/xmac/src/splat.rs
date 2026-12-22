@@ -103,12 +103,23 @@ pub fn resolve_local_macos_sdk(path: &Path) -> Result<PathBuf, String> {
     if is_macos_sdk_dir(path) {
         return Ok(path.to_path_buf());
     }
-    for rel in [
-        "Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs",
-        "Platforms/MacOSX.platform/Developer/SDKs",
-        "SDKs",
+    for parts in [
+        &[
+            "Contents",
+            "Developer",
+            "Platforms",
+            "MacOSX.platform",
+            "Developer",
+            "SDKs",
+        ][..],
+        &["Platforms", "MacOSX.platform", "Developer", "SDKs"][..],
+        &["SDKs"][..],
     ] {
-        if let Some(found) = find_macos_sdk_in_dir(&path.join(rel)) {
+        let mut sdks_root = path.to_path_buf();
+        for part in parts {
+            sdks_root.push(part);
+        }
+        if let Some(found) = find_macos_sdk_in_dir(&sdks_root) {
             return Ok(found);
         }
     }
