@@ -148,9 +148,22 @@ pub fn run_splat(opts: &SplatOptions) -> Result<(), String> {
     if let Some(from_path) = local_source {
         if from_path.is_dir() {
             let sysroot_dir = resolve_local_ndk_sysroot(&from_path)?;
+            let rt_root = if let Some(ndk_rt_dir) = find_local_ndk_rt_dir(&sysroot_dir) {
+                let dir = opts.output_dir.join("rt");
+                write_local_ndk_libgcc_scripts(&ndk_rt_dir, &dir)?;
+                Some(dir)
+            } else {
+                None
+            };
             let clang = resolve_clang(opts.clang_bin.as_deref())?;
             let bin_dir = opts.output_dir.join("bin");
-            generate_wrappers(&bin_dir, &sysroot_dir, &clang, opts.api_level)?;
+            generate_wrappers_with_rt(
+                &bin_dir,
+                &sysroot_dir,
+                rt_root.as_deref(),
+                &clang,
+                opts.api_level,
+            )?;
             if opts.verbose {
                 eprintln!(
                     "[xdroid] ready (local NDK): sysroot at {}, wrappers at {}",
@@ -471,9 +484,96 @@ fn resolve_clang(explicit: Option<&Path>) -> Result<PathBuf, String> {
     Err("clang not found in PATH or Homebrew LLVM (pass --clang <PATH>)".to_string())
 }
 
+fn find_local_ndk_rt_dir(sysroot_dir: &Path) -> Option<PathBuf> {
+    let prebuilt = sysroot_dir.parent()?;
+    for lib_dir in ["lib", "lib64"] {
+        let clang_root = prebuilt.join(lib_dir).join("clang");
+        if !clang_root.is_dir() {
+            continue;
+        }
+        let mut versions: Vec<PathBuf> = fs::read_dir(&clang_root)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        versions.sort();
+        for ver_dir in versions.into_iter().rev() {
+            let linux_rt = ver_dir.join("lib").join("linux");
+            if linux_rt.is_dir() {
+                return Some(linux_rt);
+            }
+        }
+    }
+    None
+}
+
+fn linker_script_path(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}
+
+fn write_local_ndk_libgcc_scripts(ndk_rt_dir: &Path, rt_root: &Path) -> Result<(), String> {
+    const ABIS: &[(&str, &str, &str)] = &[
+        (
+            "aarch64-linux-android",
+            "libclang_rt.builtins-aarch64-android.a",
+            "aarch64",
+        ),
+        (
+            "arm-linux-androideabi",
+            "libclang_rt.builtins-arm-android.a",
+            "arm",
+        ),
+        (
+            "x86_64-linux-android",
+            "libclang_rt.builtins-x86_64-android.a",
+            "x86_64",
+        ),
+        (
+            "i686-linux-android",
+            "libclang_rt.builtins-i686-android.a",
+            "i386",
+        ),
+    ];
+    for &(abi, builtins_name, unwind_arch) in ABIS {
+        let builtins = ndk_rt_dir.join(builtins_name);
+        let unwind = ndk_rt_dir.join(unwind_arch).join("libunwind.a");
+        if builtins.is_file() && unwind.is_file() {
+            let abi_dir = rt_root.join(abi);
+            fs::create_dir_all(&abi_dir)
+                .map_err(|e| format!("failed to create {}: {e}", abi_dir.display()))?;
+            let script = format!(
+                "INPUT(\"{}\" \"{}\")\n",
+                linker_script_path(&builtins),
+                linker_script_path(&unwind)
+            );
+            fs::write(abi_dir.join("libgcc.a"), script)
+                .map_err(|e| format!("failed writing {}/libgcc.a: {e}", abi_dir.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn android_sysroot_abi(triple: &str) -> &str {
+    match triple {
+        "armv7a-linux-androideabi" => "arm-linux-androideabi",
+        other => other,
+    }
+}
+
 pub fn generate_wrappers(
     bin_dir: &Path,
     sysroot: &Path,
+    clang: &Path,
+    api_level: u32,
+) -> Result<(), String> {
+    generate_wrappers_with_rt(bin_dir, sysroot, None, clang, api_level)
+}
+
+fn generate_wrappers_with_rt(
+    bin_dir: &Path,
+    sysroot: &Path,
+    rt_root: Option<&Path>,
     clang: &Path,
     api_level: u32,
 ) -> Result<(), String> {
@@ -496,9 +596,15 @@ pub fn generate_wrappers(
 
     for triple in ANDROID_TRIPLES {
         let target_arg = format!("{triple}{api_level}");
-        let args = format!(
+        let mut args = format!(
             "--target={target_arg} --sysroot=\"{sysroot_str}\" --rtlib=libgcc -fuse-ld=lld"
         );
+        if let Some(root) = rt_root {
+            let abi_dir = root.join(android_sysroot_abi(triple));
+            if abi_dir.join("libgcc.a").is_file() {
+                args.push_str(&format!(" \"-Wl,-L{}\"", abi_dir.display()));
+            }
+        }
         xsysroot_core::write_clang_wrapper(
             bin_dir,
             &format!("{target_arg}-clang"),
@@ -567,6 +673,15 @@ mod tests {
                 .join("aarch64-linux-android"),
         )
         .unwrap();
+        let ndk_rt = prebuilt
+            .join("lib")
+            .join("clang")
+            .join("18")
+            .join("lib")
+            .join("linux");
+        fs::create_dir_all(ndk_rt.join("aarch64")).unwrap();
+        fs::write(ndk_rt.join("libclang_rt.builtins-aarch64-android.a"), b"").unwrap();
+        fs::write(ndk_rt.join("aarch64").join("libunwind.a"), b"").unwrap();
 
         assert_eq!(resolve_local_ndk_sysroot(&ndk_root).unwrap(), sysroot);
         assert_eq!(resolve_local_ndk_sysroot(&prebuilt).unwrap(), sysroot);
@@ -597,6 +712,9 @@ mod tests {
         let text = fs::read_to_string(&cc).unwrap();
         assert!(text.contains("--target=aarch64-linux-android28"));
         assert!(text.contains(&sysroot.display().to_string()));
+        let rt_abi_dir = out_dir.join("rt").join("aarch64-linux-android");
+        assert!(rt_abi_dir.join("libgcc.a").is_file());
+        assert!(text.contains(&format!("-Wl,-L{}", rt_abi_dir.display())));
 
         let _ = fs::remove_dir_all(&tmp);
     }
