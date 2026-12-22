@@ -549,6 +549,9 @@ fn write_local_ndk_libgcc_scripts(ndk_rt_dir: &Path, rt_root: &Path) -> Result<(
             );
             fs::write(abi_dir.join("libgcc.a"), script)
                 .map_err(|e| format!("failed writing {}/libgcc.a: {e}", abi_dir.display()))?;
+            let unwind_script = format!("INPUT(\"{}\")\n", linker_script_path(&unwind));
+            fs::write(abi_dir.join("libunwind.a"), unwind_script)
+                .map_err(|e| format!("failed writing {}/libunwind.a: {e}", abi_dir.display()))?;
         }
     }
     Ok(())
@@ -714,6 +717,7 @@ mod tests {
         assert!(text.contains(&sysroot.display().to_string()));
         let rt_abi_dir = out_dir.join("rt").join("aarch64-linux-android");
         assert!(rt_abi_dir.join("libgcc.a").is_file());
+        assert!(rt_abi_dir.join("libunwind.a").is_file());
         assert!(text.contains(&format!("-Wl,-L{}", rt_abi_dir.display())));
 
         let _ = fs::remove_dir_all(&tmp);
