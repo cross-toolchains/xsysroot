@@ -99,7 +99,8 @@ pub fn detect_local_ndk() -> Option<PathBuf> {
 }
 
 fn is_ndk_sysroot_dir(dir: &Path) -> bool {
-    dir.is_dir() && (dir.join("usr/include").is_dir() || dir.join("usr/lib").is_dir())
+    dir.is_dir()
+        && (dir.join("usr").join("include").is_dir() || dir.join("usr").join("lib").is_dir())
 }
 
 /// Resolves the LLVM `sysroot/` directory from a local Android NDK root
@@ -119,7 +120,7 @@ pub fn resolve_local_ndk_sysroot(path: &Path) -> Result<PathBuf, String> {
     if is_ndk_sysroot_dir(&direct_sysroot) {
         return Ok(direct_sysroot);
     }
-    let prebuilt_root = path.join("toolchains/llvm/prebuilt");
+    let prebuilt_root = path.join("toolchains").join("llvm").join("prebuilt");
     if prebuilt_root.is_dir() {
         let mut hosts: Vec<PathBuf> = fs::read_dir(&prebuilt_root)
             .map_err(|e| format!("failed reading {}: {e}", prebuilt_root.display()))?
@@ -552,10 +553,20 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
 
         let ndk_root = tmp.join("android-ndk-r27c");
-        let prebuilt = ndk_root.join("toolchains/llvm/prebuilt/linux-x86_64");
+        let prebuilt = ndk_root
+            .join("toolchains")
+            .join("llvm")
+            .join("prebuilt")
+            .join("linux-x86_64");
         let sysroot = prebuilt.join("sysroot");
-        fs::create_dir_all(sysroot.join("usr/include")).unwrap();
-        fs::create_dir_all(sysroot.join("usr/lib/aarch64-linux-android")).unwrap();
+        fs::create_dir_all(sysroot.join("usr").join("include")).unwrap();
+        fs::create_dir_all(
+            sysroot
+                .join("usr")
+                .join("lib")
+                .join("aarch64-linux-android"),
+        )
+        .unwrap();
 
         assert_eq!(resolve_local_ndk_sysroot(&ndk_root).unwrap(), sysroot);
         assert_eq!(resolve_local_ndk_sysroot(&prebuilt).unwrap(), sysroot);
